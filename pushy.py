@@ -2,6 +2,15 @@
 import cv2
 from mediapipe.python.solutions import drawing_utils as mp_drawing
 from mediapipe.python.solutions import pose as mp_pose
+# import mediapipe as mp
+
+# # Access the hands solution via the main mp alias
+# mp_hands = mp.solutions.hands
+# hands = mp_hands.Hands()
+
+# # Access drawing utilities
+# mp_drawing = mp.solutions.drawing_utils
+# try this stuff ^^^
 import numpy as np
 
 pushups = 0
