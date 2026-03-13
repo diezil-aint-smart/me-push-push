@@ -6,6 +6,10 @@ import numpy as np
 mp_drawing = mp.solutions.drawing_utils
 mp_pose = mp.solutions.pose
 
+pusups = 0
+stage = None
+DOWN_THRES = 90
+UP_THRES = 180
 
 def calculate_angle(a,b,c):
     a = np.array(a) # First
@@ -19,12 +23,6 @@ def calculate_angle(a,b,c):
         angle = 360-angle
         
     return angle 
-
-
-
-
-
-
 
 cap = cv2.VideoCapture(0)   # 0 = webcam, or pass a file path
 with mp_pose.Pose(min_detection_confidence=0.55, min_tracking_confidence=0.5) as pose:
@@ -58,6 +56,12 @@ with mp_pose.Pose(min_detection_confidence=0.55, min_tracking_confidence=0.5) as
             angle = calculate_angle(shoulder, elbow, wrist)
             angle2 = calculate_angle(rshoulder, relbow, rwrist)  # Example calculation for a second angle
 
+            avg_angle = (angle +angle2) /2
+            if avg_angle < DOWN_THRES:
+                stage = "bottom"
+            if avg_angle > UP_THRES and stage == "bottom":
+                pusups += 1
+                stage = "top"
 
             # Visualize angle
             cv2.putText(image, str(angle) + ", " + str(angle2), 
@@ -68,11 +72,6 @@ with mp_pose.Pose(min_detection_confidence=0.55, min_tracking_confidence=0.5) as
         except:
             pass
            
-
-
-
-
-
         # Draw the pose annotation on the image
         mp_drawing.draw_landmarks(image, results.pose_landmarks, mp_pose.POSE_CONNECTIONS,
                                   mp_drawing.DrawingSpec(color=(245,117,66), thickness=2, circle_radius=2),
