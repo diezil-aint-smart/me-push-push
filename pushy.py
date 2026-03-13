@@ -1,108 +1,115 @@
-
 import cv2
 import numpy as np
 import mediapipe as mp
-from mediapipe.tasks.python import BaseOptions, vision
-from mediapipe.tasks.python.vision import PoseLandmarker, PoseLandmarkerOptions
+from mediapipe.tasks import python
+from mediapipe.tasks.python import vision
 
-mp_drawing = vision.drawing_utils
-
+# Logic Variables
 pushups = 0
-stage = None
-DOWN_THRES = 90
-UP_THRES = 180
+stage = "None"
+DOWN_THRES = 110
+UP_THRES = 170 
 
-def calculate_angle(a,b,c):
+
+   # Updated connections for a complete Right Hand
+POSE_CONNECTIONS = (
+    (11, 13), (13, 15), # Left arm
+    (12, 14), (14, 16), # Right arm
+    (11, 12),           # Shoulders
+    (11, 23), (12, 24), # Torso sides
+    (23, 24),           # Hips
+    (24, 26), (26, 28), 
+    (23, 25), (25, 27),
+)
+
+# ... inside the results.pose_landmarks block ...
+
+
+
+def calculate_angle(a, b, c):
     a = np.array(a)
     b = np.array(b)
     c = np.array(c)
-    
     radians = np.arctan2(c[1]-b[1], c[0]-b[0]) - np.arctan2(a[1]-b[1], a[0]-b[0])
-    angle = np.abs(radians*180.0/np.pi)
-    
-    if angle > 180.0:
-        angle = 360-angle
-        
-    return angle 
+    angle = np.abs(radians * 180.0 / np.pi)
+    return 360 - angle if angle > 180.0 else angle
 
-cap = cv2.VideoCapture(0)
-options = PoseLandmarkerOptions(
-    base_options=BaseOptions(model_asset_path='pose_landmarker.task'),
-    running_mode=vision.RunningMode.IMAGE,
-    min_pose_detection_confidence=0.55,
+# Initialize Landmarker
+base_options = python.BaseOptions(model_asset_path='pose_landmarker.task')
+options = vision.PoseLandmarkerOptions(
+    base_options=base_options,
+    running_mode=vision.RunningMode.VIDEO,
+    min_pose_detection_confidence=0.5,
     min_pose_presence_confidence=0.5
 )
-with PoseLandmarker.create_from_options(options) as pose:
-    while True:
+
+cap = cv2.VideoCapture(0)
+
+with vision.PoseLandmarker.create_from_options(options) as landmarker:
+    while cap.isOpened():
         ret, frame = cap.read()
-        if not ret:
-            print("No frame received")
-            break
+        if not ret: break
 
-        image = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        image.flags.writeable = False
-        mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=image)
-        results = pose.detect(mp_image)
-        image.flags.writeable = True
-        image = cv2.cvtColor(image, cv2.COLOR_RGB2BGR)
+        image_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=image_rgb)
+        timestamp = int(cap.get(cv2.CAP_PROP_POS_MSEC))
+        results = landmarker.detect_for_video(mp_image, timestamp)
 
-        try:
-            if results.pose_landmarks:
-                landmarks = results.pose_landmarks[0]
-                
-                shoulder = [landmarks[vision.PoseLandmark.LEFT_SHOULDER.value].x, landmarks[vision.PoseLandmark.LEFT_SHOULDER.value].y]
-                elbow = [landmarks[vision.PoseLandmark.LEFT_ELBOW.value].x, landmarks[vision.PoseLandmark.LEFT_ELBOW.value].y]
-                wrist = [landmarks[vision.PoseLandmark.LEFT_WRIST.value].x, landmarks[vision.PoseLandmark.LEFT_WRIST.value].y]
-
-                rshoulder = [landmarks[vision.PoseLandmark.RIGHT_SHOULDER.value].x, landmarks[vision.PoseLandmark.RIGHT_SHOULDER.value].y]
-                relbow = [landmarks[vision.PoseLandmark.RIGHT_ELBOW.value].x, landmarks[vision.PoseLandmark.RIGHT_ELBOW.value].y]
-                rwrist = [landmarks[vision.PoseLandmark.RIGHT_WRIST.value].x, landmarks[vision.PoseLandmark.RIGHT_WRIST.value].y]
-            rwrist = [landmarks[vision.PoseLandmark.RIGHT_WRIST.value].x, landmarks[vision.PoseLandmark.RIGHT_WRIST.value].y]
-            
-            angle = calculate_angle(shoulder, elbow, wrist)
-            angle2 = calculate_angle(rshoulder, relbow, rwrist)
-
-            avg_angle = (angle + angle2) / 2
-            if avg_angle < DOWN_THRES:
-                stage = "bottom"
-            if avg_angle > UP_THRES and stage == "bottom":
-                pushups += 1
-                stage = "top"
-
-            h, w = image.shape[:2]
-            elbow_coord = tuple(np.multiply(elbow, [w, h]).astype(int))
-            cv2.putText(image, f"{angle:.1f}, {angle2:.1f}",
-                        elbow_coord,
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 2, cv2.LINE_AA)
-
-            cv2.rectangle(image, (0,0), (225,73), (245,117,16), -1)
-            
-            cv2.putText(image, 'REPS', (15,12), 
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0,0,0), 1, cv2.LINE_AA)
-            cv2.putText(image, str(pushups), 
-                        (10,60), 
-                        cv2.FONT_HERSHEY_SIMPLEX, 2, (255,255,255), 2, cv2.LINE_AA)
-            
-            cv2.putText(image, 'STAGE', (65,12), 
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0,0,0), 1, cv2.LINE_AA)
-            cv2.putText(image, stage, 
-                        (60,60), 
-                        cv2.FONT_HERSHEY_SIMPLEX, 2, (255,255,255), 2, cv2.LINE_AA)
-
-        except:
-            pass
-
-        # Draw the pose annotation on the image (only if landmarks detected)
         if results.pose_landmarks:
-            mp_drawing.draw_landmarks(image, results.pose_landmarks[0], vision.PoseLandmarker.POSE_CONNECTIONS,
-                                      mp_drawing.DrawingSpec(color=(245,117,66), thickness=2, circle_radius=2),
-                                      mp_drawing.DrawingSpec(color=(245,66,230), thickness=2, circle_radius=2)
-                                      )
+            landmarks = results.pose_landmarks[0]
+            h, w, _ = frame.shape
 
-        cv2.imshow('media pipe feed', image)
+            # 1. Coordinate Mapping
+            def get_coords(idx):
+                return [landmarks[idx].x, landmarks[idx].y]
 
-        if cv2.waitKey(1) & 0xFF == ord('q'):
-            break
+            l_sh, l_el, l_wr = get_coords(11), get_coords(13), get_coords(15)
+            r_sh, r_el, r_wr = get_coords(12), get_coords(14), get_coords(16)
+            r_h, r_k, r_a = get_coords(24), get_coords(26), get_coords(28)
+            l_h, l_k, l_a = get_coords(23), get_coords(25), get_coords(27)
+
+
+
+            # 2. Pushup Logic
+            angle_l = calculate_angle(l_sh, l_el, l_wr)
+            angle_r = calculate_angle(r_sh, r_el, r_wr)
+            angle_rl = calculate_angle(r_h, r_k, r_a)
+            angle_l1 = calculate_angle(l_h, l_k, l_a)
+            avg_anglel = (angle_l + angle_rl) / 2
+            avg_angle = (angle_l + angle_r) / 2
+
+            if avg_angle < DOWN_THRES:
+                stage = "DOWN"
+            if avg_angle > UP_THRES and stage == "DOWN":
+                stage = "UP"
+                pushups += 1
+                
+
+            # 3. Manual Drawing (No mp.solutions needed!)
+            # Draw Connections
+            for connection in POSE_CONNECTIONS:
+                start = landmarks[connection[0]]
+                end = landmarks[connection[1]]
+                c1 = (int(start.x * w), int(start.y * h))
+                c2 = (int(end.x * w), int(end.y * h))
+                cv2.line(frame, c1, c2, (255, 255, 255), 2)
+
+            # Draw Dots
+            for lm in [landmarks[11], landmarks[12], landmarks[13], landmarks[14], landmarks[15], landmarks[16]]:
+                cx, cy = int(lm.x * w), int(lm.y * h)
+                cv2.circle(frame, (cx, cy), 5, (0, 255, 0), -1)
+
+            # Show Angle
+            cv2.putText(frame, f"{int(avg_angle)} deg", (int(l_el[0]*w), int(l_el[1]*h - 20)), 
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
+
+        # UI
+        cv2.rectangle(frame, (0,0), (220, 80), (0, 0, 0), -1)
+        cv2.putText(frame, f'REPS: {pushups}', (10, 30), 1, 2, (255, 255, 255), 2)
+        cv2.putText(frame, f'STAGE: {stage}', (10, 65), 1, 1.5, (0, 255, 0), 2)
+
+        cv2.imshow('Pushup Counter', frame)
+        if cv2.waitKey(1) & 0xFF == ord('q'): break
 
 cap.release()
 cv2.destroyAllWindows()
