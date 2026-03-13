@@ -6,7 +6,7 @@ import numpy as np
 mp_drawing = mp.solutions.drawing_utils
 mp_pose = mp.solutions.pose
 
-pusups = 0
+pushups = 0
 stage = None
 DOWN_THRES = 90
 UP_THRES = 180
@@ -60,7 +60,7 @@ with mp_pose.Pose(min_detection_confidence=0.55, min_tracking_confidence=0.5) as
             if avg_angle < DOWN_THRES:
                 stage = "bottom"
             if avg_angle > UP_THRES and stage == "bottom":
-                pusups += 1
+                pushups += 1
                 stage = "top"
 
             # Visualize angle
@@ -68,7 +68,25 @@ with mp_pose.Pose(min_detection_confidence=0.55, min_tracking_confidence=0.5) as
                            tuple(np.multiply(elbow, [1920, 1080]).astype(int)), 
                            cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 2, cv2.LINE_AA
                                 )
-                       
+            #visualize pushup count
+            # Render curl counter
+            # Setup status box
+            cv2.rectangle(image, (0,0), (225,73), (245,117,16), -1)
+            
+            # Rep data
+            cv2.putText(image, 'REPS', (15,12), 
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0,0,0), 1, cv2.LINE_AA)
+            cv2.putText(image, str(pushups), 
+                        (10,60), 
+                        cv2.FONT_HERSHEY_SIMPLEX, 2, (255,255,255), 2, cv2.LINE_AA)
+            
+            # Stage data
+            cv2.putText(image, 'STAGE', (65,12), 
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0,0,0), 1, cv2.LINE_AA)
+            cv2.putText(image, stage, 
+                        (60,60), 
+                        cv2.FONT_HERSHEY_SIMPLEX, 2, (255,255,255), 2, cv2.LINE_AA)
+
         except:
             pass
            
