@@ -75,14 +75,22 @@ with vision.PoseLandmarker.create_from_options(options) as landmarker:
             angle_r = calculate_angle(r_sh, r_el, r_wr)
             angle_rl = calculate_angle(r_h, r_k, r_a)
             angle_l1 = calculate_angle(l_h, l_k, l_a)
-            avg_anglel = (angle_l + angle_rl) / 2
+            avg_anglel = (angle_l1 + angle_rl) / 2
             avg_angle = (angle_l + angle_r) / 2
 
-            if avg_angle < DOWN_THRES:
-                stage = "DOWN"
-            if avg_angle > UP_THRES and stage == "DOWN":
-                stage = "UP"
-                pushups += 1
+            knees_straight = avg_anglel > 150
+
+
+            if knees_straight:
+                if avg_angle < DOWN_THRES:
+                    stage = "DOWN"
+                if avg_angle > UP_THRES and stage == "DOWN":
+                    stage = "UP"
+                    pushups += 1
+                else:
+                    cv2.putText(frame, "KEEP LEGS STRAIGHT", (10, 110), 
+                                cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
+
                 
 
             # 3. Manual Drawing (No mp.solutions needed!)
