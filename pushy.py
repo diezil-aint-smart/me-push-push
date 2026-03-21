@@ -6,25 +6,40 @@ from mediapipe.tasks.python import vision
 from collections import deque
 import time
 import threading
+import playsound
+
+
+
+
+
+
+
+
+
 
 # ── Config ─────────────────────────────────────────────────────────────────────
-DOWN_THRES        = 110
-UP_THRES          = 170
+DOWN_THRES        = 70
+UP_THRES          = 100
 ANGLE_HISTORY_LEN = 10
-MIN_VISIBILITY    = 0.5
-HORIZ_SCALE       = 0.8
-JOINT_RADIUS      = 5
 SYMMETRY_WARN_DEG = 15
 
+# ★ Visibility is naturally lower from above — relaxed thresholds
+MIN_VISIBILITY    = 0.3   # was 0.5; top-down scores run lower
+MIN_PRESENCE      = 0.5   # used as fallback when visibility is unreliable
+
 # ★ Performance knobs
-INFER_WIDTH       = 480    # width to downscale to before sending to MediaPipe
-PROCESS_EVERY_N   = 2      # only run pose detection every N frames
+INFER_WIDTH       = 480
+PROCESS_EVERY_N   = 2
+
+# ★ Ceiling-mount flip. -1 = 180°, 0 = vertical only, 1 = horizontal only.
+CEILING_FLIP_CODE = -1
 
 # ── State ──────────────────────────────────────────────────────────────────────
 pushups       = 0
 stage         = "None"
 angle_history = deque(maxlen=ANGLE_HISTORY_LEN)
 rep_times     = deque(maxlen=5)
+angle_history2 = deque(maxlen=ANGLE_HISTORY_LEN)
 
 POSE_CONNECTIONS = (
     (11, 13), (13, 15),
@@ -49,18 +64,43 @@ def calculate_angle(a, b, c):
 def get_coords(landmarks, idx):
     return [landmarks[idx].x, landmarks[idx].y]
 
-def landmarks_visible(landmarks, indices, min_vis=MIN_VISIBILITY):
-    return all(landmarks[i].visibility > min_vis for i in indices)
+def landmark_ok(lm):
+   
+    
+    vis = getattr(lm, 'visibility', 0.0) or 0.0
+    pre = getattr(lm, 'presence',   0.0) or 0.0
+    return vis > MIN_VISIBILITY or pre > MIN_PRESENCE
 
-def reps_per_minute(rep_times):
-    if len(rep_times) < 2:
-        return 0.0
-    elapsed = rep_times[-1] - rep_times[0]
-    return 0.0 if elapsed <= 0 else (len(rep_times) - 1) / elapsed * 60.0
+def landmarks_ok(landmarks, indices):
+    return all(landmark_ok(landmarks[i]) for i in indices)
+
+
+def body_in_pushup_position_topdown(landmarks, frame_w, frame_h):
+    
+    pts = {}
+    for idx in [11, 12, 23, 24]:
+        lm = landmarks[idx]
+        pts[idx] = np.array([lm.x * frame_w, lm.y * frame_h])
+
+    l_sh, r_sh = pts[11], pts[12]
+    l_hp, r_hp = pts[23], pts[24]
+
+    shoulder_mid = (l_sh + r_sh) / 2
+    hip_mid      = (l_hp + r_hp) / 2
+
+    shoulder_width = np.linalg.norm(l_sh - r_sh)
+    torso_length   = np.linalg.norm(shoulder_mid - hip_mid)
+
+    # Guard against degenerate / all-zero detections
+    if shoulder_width < 10 or torso_length < 10:
+        return False
+
+    # From above, lying flat: torso_length should exceed shoulder_width.
+    # Ratio < 1 usually means standing/sitting; tune 0.6 if needed.
+    return torso_length > shoulder_width * 0.6
 
 
 # ── Threaded camera reader ─────────────────────────────────────────────────────
-# Reads frames in a background thread so the main loop never blocks on cap.read()
 class CameraStream:
     def __init__(self, src=0):
         self.cap   = cv2.VideoCapture(src)
@@ -96,14 +136,15 @@ base_options = python.BaseOptions(model_asset_path='pose_landmarker.task')
 options = vision.PoseLandmarkerOptions(
     base_options=base_options,
     running_mode=vision.RunningMode.VIDEO,
-    min_pose_detection_confidence=0.5,
-    min_pose_presence_confidence=0.5,
-    min_tracking_confidence=0.5,
+    # ★ Lowered confidence thresholds — top-down poses score lower overall
+    min_pose_detection_confidence=0.3,
+    min_pose_presence_confidence=0.3,
+    min_tracking_confidence=0.3,
 )
 
 cam          = CameraStream(0)
 frame_index  = 0
-last_results = None   # reuse pose results on skipped frames
+last_results = None
 
 # ── Main loop ──────────────────────────────────────────────────────────────────
 with vision.PoseLandmarker.create_from_options(options) as landmarker:
@@ -112,15 +153,16 @@ with vision.PoseLandmarker.create_from_options(options) as landmarker:
         if not ret or frame is None:
             continue
 
+        # Correct for ceiling-mount orientation first
+        frame = cv2.flip(frame, CEILING_FLIP_CODE)
+
         timestamp_ms = int(frame_index * (1000.0 / cam.fps))
         frame_index += 1
 
-        # ★ Only run inference every N frames
         if frame_index % PROCESS_EVERY_N == 0:
-            # ★ Downscale before sending to MediaPipe
-            infer_h  = int(frame.shape[0] * INFER_WIDTH / frame.shape[1])
-            small    = cv2.resize(frame, (INFER_WIDTH, infer_h),
-                                  interpolation=cv2.INTER_LINEAR)
+            infer_h   = int(frame.shape[0] * INFER_WIDTH / frame.shape[1])
+            small     = cv2.resize(frame, (INFER_WIDTH, infer_h),
+                                   interpolation=cv2.INTER_LINEAR)
             rgb_small = cv2.cvtColor(small, cv2.COLOR_BGR2RGB)
             mp_image  = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_small)
             last_results = landmarker.detect_for_video(mp_image, timestamp_ms)
@@ -131,60 +173,70 @@ with vision.PoseLandmarker.create_from_options(options) as landmarker:
         if results and results.pose_landmarks:
             landmarks = results.pose_landmarks[0]
 
-            if landmarks_visible(landmarks, [11, 12, 13, 14, 15, 16]):
-                l_sh = get_coords(landmarks, 11)
-                l_el = get_coords(landmarks, 13)
-                l_wr = get_coords(landmarks, 15)
-                r_sh = get_coords(landmarks, 12)
-                r_el = get_coords(landmarks, 14)
-                r_wr = get_coords(landmarks, 16)
-                nose = get_coords(landmarks, 0)
+            # ── Position check (no visibility dependency) ──────────────────
+            in_position = body_in_pushup_position_topdown(landmarks, w, h)
 
-                angle_l = calculate_angle(l_sh, l_el, l_wr)
-                angle_r = calculate_angle(r_sh, r_el, r_wr)
-                angle_history.append((angle_l + angle_r) / 2)
-                avg_angle = float(np.mean(angle_history))
+            if not in_position:
+                cv2.putText(frame, "GET INTO PUSHUP POSITION",
+                            (10, 110), cv2.FONT_HERSHEY_SIMPLEX,
+                            0.7, (0, 0, 255), 2)
+            else:
+                # ── Angle calc — use relaxed visibility/presence guard ─────
+                if landmarks_ok(landmarks, [11, 12, 13, 14, 15, 16]):
+                    l_sh = get_coords(landmarks, 11)
+                    l_el = get_coords(landmarks, 13)
+                    l_wr = get_coords(landmarks, 15)
+                    r_sh = get_coords(landmarks, 12)
+                    r_el = get_coords(landmarks, 14)
+                    r_wr = get_coords(landmarks, 16)
+                    l_a = get_coords(landmarks, 27)
+                    r_a = get_coords(landmarks, 28)
+                    l_k = get_coords(landmarks, 25) 
+                    r_k = get_coords(landmarks, 26) 
+                    l_h = get_coords(landmarks, 23) 
+                    r_h = get_coords(landmarks, 24) 
 
-                asymmetric      = abs(angle_l - angle_r) > SYMMETRY_WARN_DEG
-                shoulder_y      = (l_sh[1] + r_sh[1]) / 2
-                shoulder_width  = abs(l_sh[0] - r_sh[0])
-                body_horizontal = abs(nose[1] - shoulder_y) < shoulder_width * HORIZ_SCALE
 
-                if not body_horizontal:
-                    cv2.putText(frame, "GET INTO PUSHUP POSITION",
-                                (10, 110), cv2.FONT_HERSHEY_SIMPLEX,
-                                0.7, (0, 0, 255), 2)
-                else:
-                    if avg_angle < DOWN_THRES:
-                        stage = "DOWN"
-                    if avg_angle > UP_THRES and stage == "DOWN":
-                        stage = "UP"
-                        pushups += 1
-                        rep_times.append(time.time())
 
-                    for (s_idx, e_idx) in POSE_CONNECTIONS:
-                        s_lm, e_lm = landmarks[s_idx], landmarks[e_idx]
-                        if (s_lm.visibility > MIN_VISIBILITY
-                                and e_lm.visibility > MIN_VISIBILITY):
-                            c1 = (int(s_lm.x * w), int(s_lm.y * h))
-                            c2 = (int(e_lm.x * w), int(e_lm.y * h))
-                            cv2.line(frame, c1, c2, (255, 255, 255), 2)
 
-                    for idx in DRAWN_JOINTS:
-                        lm = landmarks[idx]
-                        if lm.visibility > MIN_VISIBILITY:
-                            cv2.circle(frame,
-                                       (int(lm.x * w), int(lm.y * h)),
-                                       JOINT_RADIUS, (0, 255, 0), -1)
+                    angle_l = calculate_angle(l_sh, l_el, l_wr)
+                    angle_r = calculate_angle(r_sh, r_el, r_wr)
+                    angle_history.append((angle_l + angle_r) / 2)
+                    avg_angle = float(np.mean(angle_history))
+                    anglell = calculate_angle(l_a, l_k, l_h)
+                    anglerr = calculate_angle(r_a, r_k, r_h)
+                    angle_history2.append((anglell + anglerr) / 2)
+                    avg_anglel = float(np.mean(angle_history2))
+
+                    if avg_anglel < 178:
+                        cv2.putText(frame, "straight leg",
+                                    (100, 324), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (255, 255, 255), 2)
+                    else:
+                        if avg_angle < DOWN_THRES:
+                            stage = "DOWN"
+                        if avg_angle > UP_THRES and stage == "DOWN":
+                            stage = "UP"
+                            pushups += 1
+                            rep_times.append(time.time())
 
                     cv2.putText(frame, f"{int(avg_angle)}\xb0",
                                 (int(l_el[0] * w), int(l_el[1] * h) - 20),
                                 cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
 
-                    if asymmetric:
-                        cv2.putText(frame, "UNEVEN ARMS",
-                                    (10, 140), cv2.FONT_HERSHEY_SIMPLEX,
-                                    0.65, (0, 100, 255), 2)
+                # ── Draw skeleton (relaxed visibility gate) ────────────────
+                for (s_idx, e_idx) in POSE_CONNECTIONS:
+                    s_lm, e_lm = landmarks[s_idx], landmarks[e_idx]
+                    if landmark_ok(s_lm) and landmark_ok(e_lm):
+                        c1 = (int(s_lm.x * w), int(s_lm.y * h))
+                        c2 = (int(e_lm.x * w), int(e_lm.y * h))
+                        cv2.line(frame, c1, c2, (255, 255, 255), 2)
+
+                for idx in DRAWN_JOINTS:
+                    lm = landmarks[idx]
+                    if landmark_ok(lm):
+                        cv2.circle(frame,
+                                   (int(lm.x * w), int(lm.y * h)),
+                                   5, (0, 255, 0), -1)
 
         # ── HUD ────────────────────────────────────────────────────────────────
         cv2.rectangle(frame, (0, 0), (240, 100), (0, 0, 0), -1)
@@ -195,10 +247,6 @@ with vision.PoseLandmarker.create_from_options(options) as landmarker:
                      (200, 200, 200))
         cv2.putText(frame, f'STAGE: {stage}',
                     (10, 68), cv2.FONT_HERSHEY_SIMPLEX, 0.75, stage_col, 2)
-        rpm = reps_per_minute(rep_times)
-        if rpm > 0:
-            cv2.putText(frame, f'{rpm:.1f} reps/min',
-                        (10, 95), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (180, 180, 180), 1)
 
         cv2.imshow('Pushup Counter', frame)
         key = cv2.waitKey(1) & 0xFF
